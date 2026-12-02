@@ -74,7 +74,13 @@ $user = require_login();
             </div>
             <label>Item Title<input type="text" name="title" required maxlength="150" placeholder="e.g. Black wallet"></label>
             <label>Campus Location<input type="text" name="location" required maxlength="150" placeholder="e.g. Central Library"></label>
-            <label>Description<textarea name="description" rows="3" maxlength="2000" placeholder="Colour, brand, marks..."></textarea></label>
+            <label>Description (shown to everyone)<textarea name="description" rows="3" required maxlength="2000" placeholder="Colour, brand, marks..."></textarea></label>
+            <label>Private verification detail <small class="muted">(optional, never shown &ndash; used to check claims)</small>
+                <textarea name="secret_detail" rows="2" maxlength="1000" placeholder="e.g. scratch on the back, sticker, wallpaper, what is inside"></textarea>
+            </label>
+            <label>Pictures <small class="muted">(up to 3 &middot; JPG, PNG, WEBP, GIF &middot; 3 MB each)</small>
+                <input type="file" name="images[]" accept="image/jpeg,image/png,image/webp,image/gif" multiple>
+            </label>
             <div class="row">
                 <label>Your Name<input type="text" name="reporter_name" required maxlength="100" value="<?= e($user['name']) ?>"></label>
                 <label>Phone / Student ID<input type="text" name="contact_info" required maxlength="100"></label>
@@ -82,6 +88,37 @@ $user = require_login();
             <div class="form-error" id="formError" hidden></div>
             <button class="btn btn-primary" type="submit">Submit Report</button>
         </form>
+    </div>
+</div>
+
+<div class="modal-backdrop" id="claimModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="claimTitle">
+        <div class="modal-head">
+            <h2 id="claimTitle">Claim item</h2>
+            <button class="icon-btn" id="closeClaim" aria-label="Close">&times;</button>
+        </div>
+        <p class="muted" id="claimHelp"></p>
+        <form id="claimForm" class="form-stack">
+            <label><span id="claimLabel">Describe the item</span>
+                <textarea name="message" rows="4" required minlength="10" maxlength="500" placeholder="Colour, brand, marks, contents, anything only the real owner would know..."></textarea>
+            </label>
+            <label>Pictures <small class="muted">(optional, up to 3)</small>
+                <input type="file" name="images[]" accept="image/jpeg,image/png,image/webp,image/gif" multiple>
+            </label>
+            <div class="form-error" id="claimError" hidden></div>
+            <button class="btn btn-primary" type="submit" id="claimSubmit">Submit claim</button>
+        </form>
+        <div id="claimResult" hidden></div>
+    </div>
+</div>
+
+<div class="modal-backdrop" id="matchModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head">
+            <h2 id="matchTitle">Matches</h2>
+            <button class="icon-btn" id="closeMatch" aria-label="Close">&times;</button>
+        </div>
+        <div id="matchList"></div>
     </div>
 </div>
 

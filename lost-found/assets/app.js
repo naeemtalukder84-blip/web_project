@@ -13,10 +13,15 @@
   var formError = document.getElementById('formError');
 
   /* ---------- API helper ---------- */
-  function api(method, body) {
-    var opts = { method: method, headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf } };
-    if (body) opts.body = JSON.stringify(body);
-    return fetch('api.php', opts).then(function (res) {
+  function api(method, body, query) {
+    var opts = { method: method, headers: { 'X-CSRF-Token': csrf } };
+    if (body instanceof FormData) {
+      opts.body = body;                       // multipart (pictures) - browser sets the header
+    } else if (body) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch('api.php' + (query || ''), opts).then(function (res) {
       if (res.status === 401) { window.location = 'login.php'; throw new Error('Not logged in'); }
       return res.json().then(function (data) {
         if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -77,6 +82,19 @@
     top.appendChild(el('span', 'tag', item.category));
     card.appendChild(top);
 
+    if (item.images && item.images.length) {
+      var gallery = el('div', 'gallery');
+      item.images.forEach(function (url) {
+        var a = el('a', 'thumb');
+        a.href = url; a.target = '_blank'; a.rel = 'noopener';
+        var img = document.createElement('img');
+        img.src = url; img.alt = item.title; img.loading = 'lazy';
+        a.appendChild(img);
+        gallery.appendChild(a);
+      });
+      card.appendChild(gallery);
+    }
+
     card.appendChild(el('h3', '', item.title));
     card.appendChild(el('div', 'loc', '\uD83D\uDCCD ' + item.location));
     if (item.description) card.appendChild(el('p', 'desc', item.description));
@@ -86,6 +104,28 @@
     meta.appendChild(el('div', '', '\uD83D\uDCDE ' + item.contact_info));
     meta.appendChild(el('div', '', '\uD83D\uDD52 ' + new Date(item.created_at.replace(' ', 'T')).toLocaleString()));
     card.appendChild(meta);
+
+    // Anyone except the poster can claim an active item
+    if (!item.is_owner && !claimed) {
+      var cl = el('div', 'card-actions');
+      var isFound = item.report_type === 'Found';
+      var label = isFound ? '\u2705 This is mine' : '\uD83D\uDE4B I found this';
+      var claimBtn2 = el('button', 'btn btn-primary btn-sm', item.already_matched ? 'Matched \u2714' : label);
+      if (item.already_matched || item.attempts_left <= 0) {
+        claimBtn2.disabled = true;
+        if (!item.already_matched) claimBtn2.textContent = 'No attempts left';
+      } else {
+        claimBtn2.addEventListener('click', function () { openClaim(item); });
+      }
+      cl.appendChild(claimBtn2);
+      card.appendChild(cl);
+    }
+
+    if (item.is_owner && item.match_count > 0) {
+      var mb = el('button', 'btn btn-match btn-sm', '\uD83C\uDF89 ' + item.match_count + ' match' + (item.match_count > 1 ? 'es' : '') + ' \u2013 view');
+      mb.addEventListener('click', function () { openMatches(item); });
+      card.appendChild(mb);
+    }
 
     if (item.can_manage) {
       var actions = el('div', 'card-actions');
@@ -124,19 +164,109 @@
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
     formError.hidden = true;
-    var data = { action: 'create' };
-    new FormData(form).forEach(function (v, k) { data[k] = v; });
-    api('POST', data).then(function () {
+    var btn = form.querySelector('button[type=submit]');
+    var fd = new FormData(form);
+    fd.append('action', 'create');
+    btn.disabled = true; btn.textContent = 'Submitting...';
+    api('POST', fd).then(function () {
       closeModal();
       form.reset();
       form.reporter_name.value = form.dataset.name || form.reporter_name.value;
-      showMessage('Report submitted successfully.');
+      showMessage('Report submitted. Everyone on the portal is being notified by email.');
       return loadItems();
     }).catch(function (err) {
       formError.textContent = err.message;
       formError.hidden = false;
-    });
+    }).then(function () { btn.disabled = false; btn.textContent = 'Submit Report'; });
   });
+
+  /* ---------- Claim flow ---------- */
+  var claimModal = document.getElementById('claimModal');
+  var claimForm = document.getElementById('claimForm');
+  var claimError = document.getElementById('claimError');
+  var claimResult = document.getElementById('claimResult');
+  var claimItemObj = null;
+
+  function openClaim(item) {
+    claimItemObj = item;
+    var isFound = item.report_type === 'Found';
+    document.getElementById('claimTitle').textContent = (isFound ? 'Claim: ' : 'Found it? ') + item.title;
+    document.getElementById('claimHelp').textContent = isFound
+      ? 'Describe your item in your own words. If it matches what the finder knows, the finder is told right away.'
+      : 'Describe the item you found. If it matches the owner\u2019s details, the owner is told right away.';
+    document.getElementById('claimLabel').textContent = isFound ? 'Describe YOUR item' : 'Describe the item you found';
+    claimForm.reset(); claimForm.hidden = false;
+    claimError.hidden = true; claimResult.hidden = true; claimResult.innerHTML = '';
+    claimModal.hidden = false;
+    claimForm.elements['message'].focus();
+  }
+  function closeClaim() { claimModal.hidden = true; }
+
+  claimForm.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    claimError.hidden = true;
+    var btn = document.getElementById('claimSubmit');
+    var fd = new FormData(claimForm);
+    fd.append('action', 'submit_claim');
+    fd.append('item_id', claimItemObj.id);
+    btn.disabled = true; btn.textContent = 'Checking...';
+    api('POST', fd).then(function (res) {
+      if (!res.matched) {
+        claimError.textContent = res.message;
+        claimError.hidden = false;
+        return loadItems();
+      }
+      claimForm.hidden = true;
+      claimResult.innerHTML = '';
+      claimResult.appendChild(el('div', 'alert alert-success', res.message));
+      var box = el('div', 'meta contact-box');
+      box.appendChild(el('div', '', '\uD83D\uDC64 ' + res.contact.name));
+      box.appendChild(el('div', '', '\uD83D\uDCDE ' + res.contact.info));
+      if (res.contact.email) box.appendChild(el('div', '', '\u2709 ' + res.contact.email));
+      claimResult.appendChild(box);
+      claimResult.hidden = false;
+      return loadItems();
+    }).catch(function (err) {
+      claimError.textContent = err.message;
+      claimError.hidden = false;
+    }).then(function () { btn.disabled = false; btn.textContent = 'Submit claim'; });
+  });
+  document.getElementById('closeClaim').addEventListener('click', closeClaim);
+  claimModal.addEventListener('click', function (e) { if (e.target === claimModal) closeClaim(); });
+
+  /* ---------- Owner: matches ---------- */
+  var matchModal = document.getElementById('matchModal');
+  function openMatches(item) {
+    var list = document.getElementById('matchList');
+    document.getElementById('matchTitle').textContent = 'Matches: ' + item.title;
+    list.innerHTML = '';
+    list.appendChild(el('p', 'muted', 'Loading...'));
+    matchModal.hidden = false;
+    api('GET', null, '?action=claims&item_id=' + item.id).then(function (res) {
+      list.innerHTML = '';
+      if (!res.claims.length) { list.appendChild(el('p', 'muted', 'No matches yet.')); return; }
+      res.claims.forEach(function (c) {
+        var box = el('div', 'match-box');
+        box.appendChild(el('div', 'match-name', '\uD83D\uDC64 ' + c.name));
+        var mail = el('div', 'loc', '\u2709 ');
+        var a = el('a', '', c.email); a.href = 'mailto:' + c.email;
+        mail.appendChild(a); box.appendChild(mail);
+        box.appendChild(el('p', 'desc', c.message));
+        if (c.images.length) {
+          var g = el('div', 'gallery');
+          c.images.forEach(function (url) {
+            var t = el('a', 'thumb'); t.href = url; t.target = '_blank'; t.rel = 'noopener';
+            var im = document.createElement('img'); im.src = url; im.alt = 'Claim picture'; t.appendChild(im); g.appendChild(t);
+          });
+          box.appendChild(g);
+        }
+        box.appendChild(el('small', 'muted', new Date(c.created_at.replace(' ', 'T')).toLocaleString()));
+        list.appendChild(box);
+      });
+    }).catch(function (err) { list.innerHTML = ''; list.appendChild(el('p', 'form-error', err.message)); });
+  }
+  document.getElementById('closeMatch').addEventListener('click', function () { matchModal.hidden = true; });
+  matchModal.addEventListener('click', function (e) { if (e.target === matchModal) matchModal.hidden = true; });
 
   /* ---------- Modal ---------- */
   function openModal() { modal.hidden = false; form.elements['title'].focus(); }
@@ -145,7 +275,7 @@
   document.getElementById('openModal').addEventListener('click', openModal);
   document.getElementById('closeModal').addEventListener('click', closeModal);
   modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !modal.hidden) closeModal(); });
+  document.addEventListener('keydown', function (e) { if (e.key !== 'Escape') return; if (!modal.hidden) closeModal(); if (!claimModal.hidden) closeClaim(); if (!matchModal.hidden) matchModal.hidden = true; });
 
   /* ---------- Filters ---------- */
   function bindGroup(containerId, selector, attr, key) {

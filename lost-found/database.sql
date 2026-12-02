@@ -23,9 +23,31 @@ CREATE TABLE IF NOT EXISTS items (
   category ENUM('ID Cards','Electronics','Books','Keys','Others') NOT NULL,
   location VARCHAR(150) NOT NULL,
   description TEXT,
+  secret_detail TEXT NULL,
   reporter_name VARCHAR(100) NOT NULL,
   contact_info VARCHAR(100) NOT NULL,
   status ENUM('Active','Claimed') NOT NULL DEFAULT 'Active',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS claims (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  item_id INT NOT NULL,
+  claimant_id INT NOT NULL,
+  message TEXT NOT NULL,
+  status ENUM('Matched','Rejected') NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+  FOREIGN KEY (claimant_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS images (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  item_id INT NULL,
+  claim_id INT NULL,
+  filename VARCHAR(80) NOT NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+  FOREIGN KEY (claim_id) REFERENCES claims(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;

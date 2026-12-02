@@ -1,30 +1,38 @@
-# Campus Lost & Found Portal (PHP + MySQL + SMTP email verification)
+# Campus Lost & Found Portal (PHP + MySQL + Gmail SMTP)
 
 ## Run on XAMPP
-1. Install XAMPP and start **Apache** and **MySQL** in the Control Panel.
-2. Copy this folder to `C:\xampp\htdocs\lost-found` (macOS/Linux: `/opt/lampp/htdocs/lost-found`).
-3. Open **http://localhost/lost-found/** in your browser.
-   The database `lost_found_portal`, its tables and 6 sample items are created automatically.
-   (Optional manual import: `database.sql` in phpMyAdmin.)
-4. Click **Create account**, enter your details, then type the 6-digit code to verify.
+1. Start **Apache** and **MySQL** in the XAMPP Control Panel.
+2. Copy the `lost-found` folder to `C:\\xampp\\htdocs\\lost-found`.
+3. Open **http://localhost/lost-found/** - the database, tables and sample items are created automatically
+   (older installs are upgraded automatically too).
+4. Create an account, enter the 6-digit code that arrives in your Gmail inbox, then log in.
 
-## Enable real emails (SMTP)
-Open `config.php` and fill in `SMTP_USER` and `SMTP_PASS`.
-Gmail: enable 2-Step Verification, create an **App Password**, and paste the 16 characters
-(host `smtp.gmail.com`, port 587, `tls`). Other providers: change host/port/secure.
-Leave `SMTP_USER` empty for **Demo Mode**: the code is shown on the verify page
-and saved in `storage/mail_log.txt` (handy when there is no internet in the lab).
-SMTP errors are written to `storage/mail_error.log`.
-Requires PHP 7.4+ with `openssl` enabled (default in XAMPP).
+## Real Gmail sending (required for real emails)
+Open `config.php` and set `SMTP_USER` (your Gmail) and `SMTP_PASS`.
+Gmail: Google Account > Security > turn on 2-Step Verification > **App passwords** > create one and paste the 16 characters
+(no normal password). Host `smtp.gmail.com`, port 587, `tls` are already set.
+Leave `SMTP_USER` empty for **Demo Mode** (nothing is sent; codes and emails are written to `storage/mail_log.txt`).
+SMTP errors go to `storage/mail_error.log`. Gmail allows about 500 emails per day for a normal account.
+If the links inside emails must point to another address, set `APP_URL` in `config.php`.
+
+## How it works
+- **Register**: email + password -> 6-digit code emailed (15 min, 5 tries) -> account verified -> login.
+- **Post lost/found**: title, category, location, description, optional **private verification detail**,
+  and up to 3 pictures. Every other verified user gets an email about the new post.
+- **Claim**: any other user presses **"This is mine"** (on Found items) or **"I found this"** (on Lost items),
+  writes a description and may attach pictures. The text is compared with the poster's private detail
+  (or the public description if none was given). Matching words are counted (about half of the keywords, 2 to 5).
+- **Match = success**: the poster gets a success email with the claimant's name, email, description;
+  the claimant sees the poster's contact details. The poster sees "N matches" on the card and can open the
+  claimant's description and pictures, then press **Mark as Claimed** after handover.
+- **No match**: the claimant is told to add more detail. Each person has 3 attempts per item.
 
 ## Files
-- `config.php` settings | `bootstrap.php` DB setup, session, CSRF, mail helper
-- `lib/Smtp.php` built-in SMTP client (no Composer needed)
-- `register.php`, `verify.php`, `login.php`, `logout.php` authentication flow
-- `index.php` + `assets/app.js` + `assets/style.css` main board
-- `api.php` JSON API (GET list; POST create / claim / delete)
+`config.php` settings | `bootstrap.php` DB, session, CSRF, mail, image upload, matching |
+`lib/Smtp.php` SMTP client | `api.php` JSON API | `index.php` + `assets/` board |
+`register.php`, `verify.php`, `login.php`, `logout.php` | `uploads/` pictures (PHP execution blocked) |
+`storage/` logs (web access blocked)
 
-## Viva summary
-- Registration stores a bcrypt password hash and a SHA-256 hash of a random 6-digit code (15 min expiry, 5 attempts max); the code is emailed through SMTP and the account cannot log in until verified.
-- Every page is protected by PHP sessions; all SQL uses PDO prepared statements, output is escaped, and every write request carries a CSRF token.
-- The board loads from `api.php` with `fetch`; filtering/search happen in the browser, and claim/delete are allowed only for the report's owner.
+## Notes
+- Tip for good matching: the poster should put something only the true owner knows in the private detail.
+- Pictures are shown to everyone on the board; claim pictures are shown only to the poster.

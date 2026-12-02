@@ -64,6 +64,32 @@ function db(): PDO
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     ) ENGINE=InnoDB");
 
+    // Upgrade older installs: private verification detail for matching claims
+    if (!$pdo->query("SHOW COLUMNS FROM items LIKE 'secret_detail'")->fetch()) {
+        $pdo->exec('ALTER TABLE items ADD COLUMN secret_detail TEXT NULL AFTER description');
+    }
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS claims (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        item_id INT NOT NULL,
+        claimant_id INT NOT NULL,
+        message TEXT NOT NULL,
+        status ENUM('Matched','Rejected') NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+        FOREIGN KEY (claimant_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB");
+
+    $pdo->exec("CREATE TABLE IF NOT EXISTS images (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        item_id INT NULL,
+        claim_id INT NULL,
+        filename VARCHAR(80) NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE,
+        FOREIGN KEY (claim_id) REFERENCES claims(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB");
+
     if ((int)$pdo->query('SELECT COUNT(*) FROM items')->fetchColumn() === 0) {
         $seed = [
             ['Found', 'Student ID Card', 'ID Cards', 'Canteen', 'Blue lanyard, CSE department student ID card found on a table.', 'Rahim Uddin', '01711-000001', 'Active', 5],
@@ -165,6 +191,195 @@ function issue_verification_code(int $userId, string $email, string $name): bool
         @file_put_contents(__DIR__ . '/storage/mail_error.log', '[' . date('c') . '] ' . $ex->getMessage() . "\n", FILE_APPEND);
         return false;
     }
+}
+
+/* ---------- General mail helpers ---------- */
+function app_url(): string
+{
+    if (APP_URL !== '') {
+        return rtrim(APP_URL, '/');
+    }
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+    return ($https ? 'https' : 'http') . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost')
+        . rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+}
+
+function mail_layout(string $title, string $innerHtml): string
+{
+    return '<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px">'
+         . '<h2 style="margin-top:0;color:#4f46e5">' . e($title) . '</h2>' . $innerHtml
+         . '<p style="color:#9ca3af;font-size:12px;margin-top:24px">Campus Lost &amp; Found Portal</p></div>';
+}
+
+/** Send many emails (one SMTP connection). Demo mode just logs them. */
+function send_mail_batch(array $messages): void
+{
+    if (!$messages) {
+        return;
+    }
+    if (DEMO_MODE) {
+        foreach ($messages as $m) {
+            @file_put_contents(__DIR__ . '/storage/mail_log.txt',
+                '[' . date('c') . '] To: ' . $m['to'] . ' | Subject: ' . $m['subject'] . "\n" . $m['text'] . "\n----\n", FILE_APPEND);
+        }
+        return;
+    }
+    try {
+        [$sent, $errors] = (new SimpleSmtp())->sendBatch($messages);
+        foreach ($errors as $err) {
+            @file_put_contents(__DIR__ . '/storage/mail_error.log', '[' . date('c') . '] ' . $err . "\n", FILE_APPEND);
+        }
+    } catch (Throwable $ex) {
+        @file_put_contents(__DIR__ . '/storage/mail_error.log', '[' . date('c') . '] ' . $ex->getMessage() . "\n", FILE_APPEND);
+    }
+}
+
+function send_mail(string $to, string $subject, string $html, string $text): void
+{
+    send_mail_batch([['to' => $to, 'subject' => $subject, 'html' => $html, 'text' => $text]]);
+}
+
+/** Email every verified user (except the poster) about a new report. */
+function notify_new_post(array $item, int $posterId): void
+{
+    $st = db()->prepare('SELECT email,name FROM users WHERE is_verified=1 AND id<>?');
+    $st->execute([$posterId]);
+    $users = $st->fetchAll();
+    if (!$users) {
+        return;
+    }
+    $kind = strtoupper($item['report_type']);
+    $link = app_url() . '/index.php';
+    $subject = "New $kind item: " . $item['title'];
+    $messages = [];
+    foreach ($users as $u) {
+        $hint = $item['report_type'] === 'Found'
+            ? 'If this is yours, open the portal and use "This is mine" to prove it with a description.'
+            : 'If you found it, open the portal and use "I found this" to tell the owner.';
+        $text = "Hi {$u['name']},\n\nA new $kind report was posted.\n\nItem: {$item['title']}\nCategory: {$item['category']}\n"
+              . "Location: {$item['location']}\nDescription: {$item['description']}\n\n$hint\n$link\n";
+        $html = mail_layout('New ' . $kind . ' item', '<p>Hi ' . e($u['name']) . ',</p>'
+              . '<p>A new <b>' . e($kind) . '</b> report was posted on the portal:</p>'
+              . '<table style="font-size:14px;border-collapse:collapse">'
+              . '<tr><td style="padding:3px 12px 3px 0;color:#6b7280">Item</td><td><b>' . e($item['title']) . '</b></td></tr>'
+              . '<tr><td style="padding:3px 12px 3px 0;color:#6b7280">Category</td><td>' . e($item['category']) . '</td></tr>'
+              . '<tr><td style="padding:3px 12px 3px 0;color:#6b7280">Location</td><td>' . e($item['location']) . '</td></tr>'
+              . '<tr><td style="padding:3px 12px 3px 0;color:#6b7280;vertical-align:top">Description</td><td>' . nl2br(e($item['description'])) . '</td></tr></table>'
+              . '<p>' . e($hint) . '</p>'
+              . '<p><a href="' . e($link) . '" style="background:#4f46e5;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;display:inline-block">Open portal</a></p>');
+        $messages[] = ['to' => $u['email'], 'subject' => $subject, 'html' => $html, 'text' => $text];
+    }
+    send_mail_batch($messages);
+}
+
+/* ---------- Images ---------- */
+const UPLOAD_DIR_NAME = 'uploads';
+
+/**
+ * Validate and store uploaded pictures from $_FILES[$field].
+ * Returns the list of saved file names. Throws RuntimeException with a user-friendly message.
+ */
+function save_uploaded_images(string $field, int $max): array
+{
+    if (empty($_FILES[$field]) || !is_array($_FILES[$field]['name'])) {
+        return [];
+    }
+    $f = $_FILES[$field];
+    $count = count($f['name']);
+    $todo = [];
+    for ($i = 0; $i < $count; $i++) {
+        if ($f['error'][$i] === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        $todo[] = $i;
+    }
+    if (count($todo) > $max) {
+        throw new RuntimeException("You can upload at most $max pictures.");
+    }
+    $types = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif', 'image/webp' => 'webp'];
+    $dir = __DIR__ . '/' . UPLOAD_DIR_NAME;
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $saved = [];
+    try {
+        foreach ($todo as $i) {
+            if ($f['error'][$i] !== UPLOAD_ERR_OK) {
+                throw new RuntimeException('A picture could not be uploaded (error ' . $f['error'][$i] . '). Try a smaller file.');
+            }
+            if ($f['size'][$i] > MAX_IMAGE_BYTES) {
+                throw new RuntimeException('Each picture must be under ' . (MAX_IMAGE_BYTES / 1024 / 1024) . ' MB.');
+            }
+            if (!is_uploaded_file($f['tmp_name'][$i])) {
+                throw new RuntimeException('Invalid upload.');
+            }
+            $info = @getimagesize($f['tmp_name'][$i]);
+            if (!$info || !isset($types[$info['mime']])) {
+                throw new RuntimeException('Only JPG, PNG, GIF or WEBP pictures are allowed.');
+            }
+            $name = bin2hex(random_bytes(12)) . '.' . $types[$info['mime']];
+            if (!move_uploaded_file($f['tmp_name'][$i], $dir . '/' . $name)) {
+                throw new RuntimeException('Could not save the picture. Check that the uploads folder is writable.');
+            }
+            $saved[] = $name;
+        }
+    } catch (RuntimeException $ex) {
+        foreach ($saved as $n) {
+            @unlink($dir . '/' . $n);
+        }
+        throw $ex;
+    }
+    return $saved;
+}
+
+function delete_image_files(array $names): void
+{
+    foreach ($names as $n) {
+        if (preg_match('/^[a-f0-9]{24}\.(jpg|png|gif|webp)$/', $n)) {
+            @unlink(__DIR__ . '/' . UPLOAD_DIR_NAME . '/' . $n);
+        }
+    }
+}
+
+/* ---------- Description matching ---------- */
+function match_tokens(string $text): array
+{
+    static $stop = ['the','a','an','and','or','of','to','in','on','at','is','it','its','this','that','with','for','from','by','as',
+        'was','were','be','are','my','mine','me','i','we','you','your','has','have','had','there','some','very','near','into',
+        'one','also','not','no','but','so','than','then','they','them','their','found','lost','item','which','while','been'];
+    $text = mb_strtolower($text, 'UTF-8');
+    $parts = preg_split('/[^\p{L}\p{N}]+/u', $text, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $out = [];
+    foreach ($parts as $w) {
+        if (in_array($w, $stop, true)) {
+            continue;
+        }
+        if (mb_strlen($w) < 2 && !ctype_digit($w)) {
+            continue;
+        }
+        if (mb_strlen($w) > 3 && substr($w, -1) === 's' && substr($w, -2) !== 'ss') {
+            $w = mb_substr($w, 0, -1);   // very light plural stemming
+        }
+        $out[$w] = true;
+    }
+    return array_keys($out);
+}
+
+/**
+ * Compare a claimant's description with what the poster wrote.
+ * The private verification detail is used when present, otherwise the public description.
+ * Matched when enough of the reference keywords appear in the claim (about half, 2 to 5 words).
+ */
+function description_matches(string $reference, string $claim): bool
+{
+    $ref = match_tokens($reference);
+    if (!$ref) {
+        return false;
+    }
+    $cl = array_slice(match_tokens($claim), 0, 60);
+    $hits = count(array_intersect($ref, $cl));
+    $need = min(count($ref), max(2, min(5, (int)ceil(count($ref) / 2))));
+    return $hits >= $need;
 }
 
 /* ---------- Shared page layout for auth screens ---------- */
